@@ -1,5 +1,8 @@
 import os
+import asyncio
 import logging
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
 from collections import Counter
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
@@ -188,24 +191,52 @@ async def unknown(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     )
 
 
+# ── Health check server (Render web service এর জন্য) ─────
+
+class HealthHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"Bot is running!")
+
+    def log_message(self, format, *args):
+        pass  # HTTP log suppress
+
+
+def run_health_server():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), HealthHandler)
+    logger.info(f"Health server চালু: port {port}")
+    server.serve_forever()
+
+
 # ── Main ──────────────────────────────────────────────────
 
-def main() -> None:
+async def main() -> None:
     token = os.environ.get("BOT_TOKEN")
     if not token:
         raise ValueError("BOT_TOKEN environment variable set করো!")
-    
+
+    # Health check server আলাদা thread-এ চালাও
+    health_thread = threading.Thread(target=run_health_server, daemon=True)
+    health_thread.start()
+
     app = Application.builder().token(token).build()
-    
+
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("example", example_command))
     app.add_handler(CommandHandler("solve", solve))
     app.add_handler(MessageHandler(filters.COMMAND, unknown))
-    
+
     logger.info("Bot চালু হচ্ছে...")
-    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+    async with app:
+        await app.start()
+        await app.updater.start_polling(allowed_updates=Update.ALL_TYPES)
+        # চলতে থাকবে যতক্ষণ না বন্ধ করা হয়
+        await asyncio.Event().wait()
 
 
 if __name__ == "__main__":
-    main()
+    asyncio.run(main())
