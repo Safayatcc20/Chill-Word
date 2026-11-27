@@ -1,0 +1,211 @@
+import os
+import logging
+from collections import Counter
+from telegram import Update
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+
+# NLTK setup
+import nltk
+nltk.download("words", quiet=True)
+from nltk.corpus import words as nltk_words
+
+# Logger
+logging.basicConfig(
+    format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+    level=logging.INFO
+)
+logger = logging.getLogger(__name__)
+
+# Dictionary load — একবার লোড হবে
+WORD_SET = set(w.lower() for w in nltk_words.words() if w.isalpha())
+
+def find_words(letters: str, max_len: int | None = None) -> dict[int, list[str]]:
+    """
+    দেওয়া letter গুলো দিয়ে সব meaningful word খোঁজে বের করে।
+    max_len দিলে শুধু ওই পর্যন্ত letter-এর word দেখাবে।
+    """
+    letter_count = Counter(letters.lower())
+    limit = max_len if max_len else len(letters)
+    
+    result: dict[int, list[str]] = {}
+    
+    for word in WORD_SET:
+        wlen = len(word)
+        if wlen < 2 or wlen > limit:
+            continue
+        word_count = Counter(word)
+        # Check করো দেওয়া letter দিয়ে word বানানো যাবে কিনা
+        if all(word_count[ch] <= letter_count[ch] for ch in word_count):
+            result.setdefault(wlen, []).append(word)
+    
+    # প্রতিটা length alphabetically sort
+    for length in result:
+        result[length].sort()
+    
+    return result
+
+
+def format_result(letters: str, word_dict: dict[int, list[str]], max_len: int | None) -> str:
+    """Result message format করে।"""
+    if not word_dict:
+        return (
+            f"❌ <b>'{letters.upper()}'</b> দিয়ে কোনো meaningful word পাওয়া যায়নি।\n"
+            "অন্য letter চেষ্টা করো!"
+        )
+    
+    total = sum(len(v) for v in word_dict.values())
+    max_word_len = max(word_dict.keys())
+    
+    lines = [
+        f"🔤 <b>Letters:</b> <code>{letters.upper()}</code>",
+        f"📏 <b>Max length:</b> {max_len if max_len else len(letters)} letters",
+        f"✅ <b>মোট word পাওয়া গেছে:</b> {total}",
+        "",
+    ]
+    
+    # বড় থেকে ছোট order-এ দেখাও
+    for length in sorted(word_dict.keys(), reverse=True):
+        words = word_dict[length]
+        # বেশি হলে প্রথম ২০টা দেখাও
+        display = words[:20]
+        extra = len(words) - 20 if len(words) > 20 else 0
+        
+        word_str = ", ".join(f"<code>{w}</code>" for w in display)
+        if extra:
+            word_str += f" <i>...এবং আরও {extra}টা</i>"
+        
+        lines.append(f"<b>{length} letter:</b> {word_str}")
+    
+    lines += [
+        "",
+        f"🏆 <b>সবচেয়ে বড় word:</b> {max_word_len} letter",
+    ]
+    
+    return "\n".join(lines)
+
+
+# ── Handlers ──────────────────────────────────────────────
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (
+        "👋 <b>Word Puzzle Bot-এ স্বাগতম!</b>\n\n"
+        "আমি দেওয়া letter দিয়ে সব meaningful English word খুঁজে দেব।\n\n"
+        "<b>কিভাবে ব্যবহার করবে:</b>\n"
+        "• <code>/solve aelpph</code> — সব possible word\n"
+        "• <code>/solve aelpph 4</code> — সর্বোচ্চ 4 letter-এর word\n\n"
+        "<b>অন্য command:</b>\n"
+        "• /help — সাহায্য\n"
+        "• /example — উদাহরণ দেখো"
+    )
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
+async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (
+        "📖 <b>Help</b>\n\n"
+        "<b>Command format:</b>\n"
+        "<code>/solve [letters] [max_length]</code>\n\n"
+        "<b>উদাহরণ:</b>\n"
+        "• <code>/solve listen</code>\n"
+        "• <code>/solve triangle 5</code>\n"
+        "• <code>/solve aelpph 4</code>\n\n"
+        "<b>নিয়ম:</b>\n"
+        "• শুধু English letter দাও\n"
+        "• max_length না দিলে দেওয়া সব letter ব্যবহার করা যাবে\n"
+        "• একটা letter যতবার দেওয়া আছে, word-এ ততবারই ব্যবহার করা যাবে"
+    )
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
+async def example_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "⏳ উদাহরণ চালাচ্ছি: <code>listen</code>...",
+        parse_mode="HTML"
+    )
+    result = find_words("listen")
+    text = format_result("listen", result, None)
+    await update.message.reply_text(text, parse_mode="HTML")
+
+
+async def solve(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    args = context.args
+    
+    if not args:
+        await update.message.reply_text(
+            "⚠️ Letter দাও!\n"
+            "উদাহরণ: <code>/solve aelpph</code> বা <code>/solve aelpph 4</code>",
+            parse_mode="HTML"
+        )
+        return
+    
+    letters = args[0].lower()
+    
+    # Validation
+    if not letters.isalpha():
+        await update.message.reply_text(
+            "❌ শুধু English letter দাও, কোনো number বা special character না।",
+            parse_mode="HTML"
+        )
+        return
+    
+    if len(letters) < 2:
+        await update.message.reply_text("❌ কমপক্ষে ২টা letter দাও।")
+        return
+    
+    if len(letters) > 20:
+        await update.message.reply_text("❌ সর্বোচ্চ ২০টা letter দেওয়া যাবে।")
+        return
+    
+    # Max length parse
+    max_len = None
+    if len(args) >= 2:
+        try:
+            max_len = int(args[1])
+            if max_len < 1 or max_len > len(letters):
+                await update.message.reply_text(
+                    f"⚠️ Max length ১ থেকে {len(letters)}-এর মধ্যে দাও।"
+                )
+                return
+        except ValueError:
+            await update.message.reply_text("⚠️ Max length একটা number হতে হবে।")
+            return
+    
+    # Processing message
+    processing_msg = await update.message.reply_text(
+        f"🔍 <b>'{letters.upper()}'</b> দিয়ে word খুঁজছি...",
+        parse_mode="HTML"
+    )
+    
+    result = find_words(letters, max_len)
+    text = format_result(letters, result, max_len)
+    
+    await processing_msg.edit_text(text, parse_mode="HTML")
+
+
+async def unknown(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.message.reply_text(
+        "❓ এই command চিনি না।\n/help দিয়ে দেখো কী কী করা যায়।"
+    )
+
+
+# ── Main ──────────────────────────────────────────────────
+
+def main() -> None:
+    token = os.environ.get("BOT_TOKEN")
+    if not token:
+        raise ValueError("BOT_TOKEN environment variable set করো!")
+    
+    app = Application.builder().token(token).build()
+    
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("help", help_command))
+    app.add_handler(CommandHandler("example", example_command))
+    app.add_handler(CommandHandler("solve", solve))
+    app.add_handler(MessageHandler(filters.COMMAND, unknown))
+    
+    logger.info("Bot চালু হচ্ছে...")
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
