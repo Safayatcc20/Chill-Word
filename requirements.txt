@@ -1,2 +1,2 @@
 python-telegram-bot==21.6
-nltk==3.9.1
+english-words==2.0.1

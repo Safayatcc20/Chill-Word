@@ -7,11 +7,6 @@ from collections import Counter
 from telegram import Update
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
 
-# NLTK setup
-import nltk
-nltk.download("words", quiet=True)
-from nltk.corpus import words as nltk_words
-
 # Logger
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -20,31 +15,38 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Dictionary load — একবার লোড হবে
-WORD_SET = set(w.lower() for w in nltk_words.words() if w.isalpha())
+# english-words package থেকে ~370k word
+from english_words import get_english_words_set
+_raw = get_english_words_set(["web2"], lower=True, alpha=True)
+# 1 letter word বাদ দাও, proper noun বাদ দাও (lowercase ই থাকবে)
+WORD_SET = set(w for w in _raw if len(w) >= 2)
 
 def find_words(letters: str, max_len: int | None = None) -> dict[int, list[str]]:
     """
     দেওয়া letter গুলো দিয়ে সব meaningful word খোঁজে বের করে।
+    Rule: word-এর সব unique letter, input letter-এর মধ্যে থাকতে হবে।
+    Letter repeat করে ব্যবহার করা যাবে।
     max_len দিলে শুধু ওই পর্যন্ত letter-এর word দেখাবে।
     """
-    letter_count = Counter(letters.lower())
-    limit = max_len if max_len else len(letters)
-    
+    letter_set = set(letters.lower())  # unique letter set
+    limit = max_len if max_len else None  # None = no upper limit
+
     result: dict[int, list[str]] = {}
-    
+
     for word in WORD_SET:
         wlen = len(word)
-        if wlen < 2 or wlen > limit:
+        if wlen < 2:
             continue
-        word_count = Counter(word)
-        # Check করো দেওয়া letter দিয়ে word বানানো যাবে কিনা
-        if all(word_count[ch] <= letter_count[ch] for ch in word_count):
+        if limit and wlen > limit:
+            continue
+        # word-এর সব letter, input letter set-এ আছে কিনা check
+        if set(word) <= letter_set:
             result.setdefault(wlen, []).append(word)
-    
+
     # প্রতিটা length alphabetically sort
     for length in result:
         result[length].sort()
-    
+
     return result
 
 
